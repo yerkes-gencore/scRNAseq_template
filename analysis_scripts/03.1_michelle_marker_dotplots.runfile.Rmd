@@ -1,0 +1,542 @@
+---
+title: "Curated marker dot plots"
+author: "ENPRC Genomics Core"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+<!--
+  RUNFILE. All code lives here; all prose lives in the paired .format.Rmd.
+  Run this top to bottom (or chunk by chunk); the last chunk renders the report.
+
+  FILES, as laid out in this template
+    analysis_scripts/03.1_michelle_marker_dotplots.runfile.Rmd   this file -- code
+    analysis_scripts/03.1_michelle_marker_dotplots.format.Rmd    prose + display
+    helper_scripts/curated_marker_dotplot_helpers.R              the eight functions called below
+    helper_scripts/michelle_gex_markers_CE_tidy.csv              the marker table, 861 rows
+    helper_scripts/michelle_gex_markers_CE.xlsx                  the source workbook it came from
+
+  Every path below goes through here(), like the other analysis_scripts, so none
+  of this depends on your working directory.
+    curated_marker_dotplots-example_M28.html   a worked example -- open this first
+
+  The example is this pair run against the M28 CD4-CD20-NK object: 39,363 cells,
+  18,405 features, grouped by `lineage`. 283 of the 292 curated symbols resolved.
+  It took ~90 s and peaked at 6.7 GB, so budget accordingly for an object that
+  size. Note what grouping by `lineage` costs: with only four groups the z-scores
+  compress to about +/-1.5 and the colours look washed out. Put clusters or
+  assigned subsets on the y axis and the contrast sharpens.
+
+  The format file inherits THIS file's environment -- rmarkdown::render() defaults
+  to envir = parent.frame() -- so anything built here is visible there. Nothing is
+  recomputed on the format side; it only displays.
+
+  To fold this into a bigger report (report 03, say), copy the block between the
+  BEGIN/END markers in each file into the corresponding file of that pair. The
+  only things it needs from its host are `obj` and a grouping column.
+-->
+
+# Libraries
+
+```{r setup, include=FALSE}
+## SeuratObject, not Seurat: everything here goes through Layers(), JoinLayers()
+## and GetAssayData(), which all live in SeuratObject. library(Seurat) works too
+## -- it attaches SeuratObject -- but is not needed.
+library(SeuratObject)
+library(ggplot2)
+library(Matrix)
+library(here)
+
+knitr::opts_chunk$set(echo = TRUE, message = TRUE, warning = TRUE,
+                      fig.align = "center", dpi = 110)
+```
+
+# Report metadata
+## (if you want to build a report off of this script) 
+
+
+```{r}
+PROJECT_NAME  <- "project"
+REPORT_TITLE  <- "Curated marker dot plots"
+
+## Paths go through here(), so they resolve from the project root wherever you
+## run this from -- the same convention as the other analysis_scripts.
+REPORT_DIR <- here("reports")
+RDS_DIR    <- here("saved_rds")
+```
+
+<!-- ===================== BEGIN: curated marker dot plots ==================== -->
+# copy what you need from the following code into existing reports 
+
+# Configure
+
+**This is the only chunk you have to edit.**
+
+```{r config}
+## ---- EDIT ------------------------------------------------------------------
+
+## The helpers and the marker table live in helper_scripts/, alongside the
+## other shared code in this template.
+HELPERS <- here("helper_scripts/curated_marker_dotplot_helpers.R")
+MARKERS <- here("helper_scripts/michelle_gex_markers_CE_tidy.csv")
+
+## Your object. Ignored if an object called `obj` is already in the environment,
+## which is what happens when this section is folded into a larger report.
+OBJ_PATH <- here("saved_rds/obj_post_harmony.Rds")   # what report 03 reads
+
+## The metadata column that goes on the y axis: clusters, subsets, whatever you
+## want the markers judged against.
+GROUP_BY <- "seurat_clusters"
+
+## Where expression comes from. `LAYER` is the normalised layer; the
+## percent-expressing figure always comes from counts.
+ASSAY <- "RNA"
+LAYER <- "data"
+
+## The curated table says "Several ISGs" for three cell types instead of naming
+## them. Name them here; the row is replicated once per gene, in every cell type
+## that listed the placeholder.
+EXPAND <- list(
+  "Several ISGs" = c("ISG15", "IFI6", "IFI44L", "ISG20", "MX1", "MX2",
+                     "OAS1", "IFIT1", "IFIT3", "STAT1", "IRF7")
+)
+
+## Project-specific symbol rescues: curated symbol -> symbol(s) to try instead.
+## Only consulted when the symbol AND all of its aliases already failed, so an
+## entry that does not apply to your annotation costs nothing. Most mismatches
+## need no entry here at all -- the alias column handles them.
+EXTRA_SYMBOLS <- list(
+  ## T2T / NCBI RefSeq macaque calls the CD16 orthologue FCGR3, not FCGR3A, and
+  ## the alias column only offers the protein name "CD16". Without this the
+  ## whole CD16 axis of CD56bright-vs-dim scores zero.
+  FCGR3A = "FCGR3"
+)
+
+## Which panels to draw, and in what order. NULL = every panel in the table.
+PANELS <- NULL
+
+## Save each panel as a full-resolution PNG as well as putting it in the report.
+SAVE_FIGURES <- FALSE
+FIG_DIR      <- here("outputs", "curated_marker_dotplots")
+
+## ---- END EDIT --------------------------------------------------------------
+
+source(HELPERS)
+```
+
+# Load the object
+
+```{r load-obj}
+if (!exists("obj")) obj <- readRDS(OBJ_PATH)
+
+## Seurat v5 keeps one layer per split. GetAssayData() on a split object does
+## not error -- it quietly returns a fraction of the cells -- so join first.
+if (any(grepl("^counts\\.", Layers(obj[[ASSAY]])))) obj <- JoinLayers(obj)
+
+stopifnot(GROUP_BY %in% names(obj@meta.data))
+obj@meta.data[[GROUP_BY]] <- factor(obj@meta.data[[GROUP_BY]])
+
+cat(ncol(obj), "cells |", nrow(obj), "features |",
+    nlevels(obj@meta.data[[GROUP_BY]]), "levels of", GROUP_BY, "\n")
+print(table(obj@meta.data[[GROUP_BY]]))
+```
+
+# Load the marker table
+
+```{r load-markers}
+markers <- read_marker_table(MARKERS)
+if (is.null(PANELS)) PANELS <- unique(markers$panel)
+
+cat(nrow(markers), "curated rows |",
+    length(unique(markers$gene)), "unique symbols |",
+    length(unique(markers$subset)), "cell types |",
+    length(PANELS), "panels\n")
+
+## `molecule_type` is filled in on every row and is the useful filter.
+## `confidence` is filled in on 42 rows only -- see "Recipes" before using it.
+cat("rows with a confidence value:", sum(nzchar(markers$confidence)),
+    "| rows with a molecule_type:", sum(nzchar(markers$molecule_type)), "\n")
+
+marker_direction_tbl <- with(markers, table(panel = panel, expected = direction))
+marker_direction_tbl
+```
+
+# Build the panels
+
+Curated marker tables and annotated genomes disagree constantly, so nothing is
+matched silently: symbol, then each alias, then `EXTRA_SYMBOLS`, and every
+substitution is recorded.
+
+```{r build-panels}
+panels <- lapply(setNames(nm = PANELS), function(p)
+  build_panel(markers, p,
+              features      = rownames(obj),
+              expand        = EXPAND,
+              extra_symbols = EXTRA_SYMBOLS))
+
+panel_overview <- do.call(rbind, lapply(PANELS, function(p) data.frame(
+  panel     = p,
+  facets    = nlevels(droplevels(panels[[p]]$subset)),
+  rows      = nrow(panels[[p]]),
+  plottable = sum(panels[[p]]$present),
+  missing   = sum(!panels[[p]]$present),
+  fig_in    = round(panel_width(panels[[p]]), 1))))
+panel_overview
+```
+
+```{r resolution-tables}
+## Everything that did not match on its curated symbol.
+panel_subs <- do.call(rbind, lapply(PANELS, function(p) panel_substitutions(panels[[p]])))
+if (!is.null(panel_subs) && nrow(panel_subs)) {
+  panel_subs <- panel_subs[!duplicated(panel_subs[c("curated_gene", "gene", "matched_via")]), ]
+  panel_subs <- panel_subs[order(panel_subs$matched_via, panel_subs$curated_gene),
+                           c("curated_gene", "alias", "gene", "matched_via")]
+  rownames(panel_subs) <- NULL
+}
+
+## Per-facet coverage, restricted to facets that lost something.
+panel_cov  <- do.call(rbind, lapply(PANELS, function(p)
+  cbind(panel = p, panel_coverage(panels[[p]]))))
+panel_gaps <- panel_cov[panel_cov$missing > 0, ]
+rownames(panel_gaps) <- NULL
+
+## One row per plotted (gene, cell type) pair, for the searchable table.
+curated_reference <- do.call(rbind, lapply(PANELS, function(p) {
+  x <- panels[[p]]
+  data.frame(panel = p, subset = as.character(x$subset), gene = x$gene,
+             alias = x$alias, expected = x$direction,
+             molecule_type = x$molecule_type, curated_as = x$curated_gene,
+             matched_via = x$matched_via)[x$present, ]
+}))
+rownames(curated_reference) <- NULL
+
+panel_subs
+panel_gaps
+```
+
+# Draw the dot plots
+
+```{r dotplots}
+dotplots <- lapply(setNames(nm = PANELS), function(p)
+  directional_dotplot(obj, panels[[p]], group.by = GROUP_BY,
+                      assay = ASSAY, layer = LAYER, title = p))
+
+## Figure sizes for the format file's chunk options. These degrade rather than
+## erroring, because a chunk option that throws cannot be caught by the chunk.
+dotplot_w <- function(name)
+  if (is.null(panels[[name]])) 7 else panel_width(panels[[name]])
+dotplot_h <- function(name)
+  if (is.null(panels[[name]])) 4 else panel_height(obj, GROUP_BY)
+
+vapply(PANELS, dotplot_w, numeric(1))
+```
+
+```{r save-figures}
+if (SAVE_FIGURES) {
+  dir.create(FIG_DIR, recursive = TRUE, showWarnings = FALSE)
+  for (p in PANELS) {
+    f <- file.path(FIG_DIR, paste0(gsub("[^A-Za-z0-9]+", "_", p), ".png"))
+    ggsave(f, dotplots[[p]], width = dotplot_w(p), height = dotplot_h(p),
+           dpi = 150, limitsize = FALSE)
+    cat("wrote", f, "\n")
+  }
+}
+```
+
+## Look at one panel at a time
+
+Every chunk below is `eval=FALSE` on purpose: the panels are already built, the
+report draws all of them, and re-running these on a knit would only duplicate
+work. They are here to be run **by hand** while you are deciding what the data
+says — click into one, run it, and that panel alone appears at its own size.
+
+`fig.width`/`fig.height` come from the same two helpers the format file uses, so
+an interactive preview is sized exactly like the version in the report. A panel
+you dropped from `PANELS` yields `NULL`, so its chunk prints nothing instead of
+erroring; a panel you added needs its own chunk copied from one of these.
+
+```{r preview-t-cell, eval=FALSE, fig.width=dotplot_w("T cell"), fig.height=dotplot_h("T cell")}
+dotplots[["T cell"]]
+```
+
+```{r preview-nk-cell, eval=FALSE, fig.width=dotplot_w("NK cell"), fig.height=dotplot_h("NK cell")}
+dotplots[["NK cell"]]
+```
+
+```{r preview-b-cell, eval=FALSE, fig.width=dotplot_w("B cell"), fig.height=dotplot_h("B cell")}
+dotplots[["B cell"]]
+```
+
+```{r preview-myeloid-dc, eval=FALSE, fig.width=dotplot_w("Myeloid / DC"), fig.height=dotplot_h("Myeloid / DC")}
+dotplots[["Myeloid / DC"]]
+```
+
+```{r preview-proliferating, eval=FALSE, fig.width=dotplot_w("Proliferating"), fig.height=dotplot_h("Proliferating")}
+dotplots[["Proliferating"]]
+```
+
+```{r preview-cd4-t-subsets, eval=FALSE, fig.width=dotplot_w("CD4 T subsets"), fig.height=dotplot_h("CD4 T subsets")}
+dotplots[["CD4 T subsets"]]
+```
+
+```{r preview-cd8-t-subsets, eval=FALSE, fig.width=dotplot_w("CD8 T subsets"), fig.height=dotplot_h("CD8 T subsets")}
+dotplots[["CD8 T subsets"]]
+```
+
+<!-- ====================== END: curated marker dot plots ===================== -->
+
+# Recipes
+
+Optional- nothing here changes the report.
+
+## Narrow a panel that is too wide
+
+`build_panel(keep = ...)` takes a one-sided formula evaluated against the
+panel's own rows, so any column of the marker table can filter it.
+
+```{r recipe-narrow, eval=FALSE}
+## Surface markers only: CD8 T subsets goes from 222 columns to 117.
+panels[["CD8 T subsets"]] <- build_panel(
+  markers, "CD8 T subsets", rownames(obj),
+  expand = EXPAND, extra_symbols = EXTRA_SYMBOLS,
+  keep = ~ molecule_type == "surface marker")
+```
+
+Other filters that work the same way:
+
+```{r recipe-filters, eval=FALSE}
+keep = ~ molecule_type %in% c("surface marker", "transcription factor")
+keep = ~ direction == "decreased"                  # only genes expected to go down
+keep = ~ subset %in% c("CD8 TN", "CD8 TEMRA")      # only two facets
+keep = ~ !grepl("^MAMU-", gene)                    # drop the macaque MHC genes
+```
+
+`molecule_type` is the dependable one — every row has it (441 surface markers,
+157 transcription factors, 37 cytotoxicity, 20 proliferation, and so on).
+
+`confidence` is **not** dependable: only 42 of the 861 rows carry a value, all
+of them `high`, concentrated in the T cell (26), B cell (8), Proliferating (6)
+and Myeloid (2) panels. The NK, CD4 T subsets and CD8 T subsets panels have none
+at all, so `keep = ~ confidence == "high"` empties them outright —
+`build_panel()` stops with "`keep` removed every row" rather than drawing you a
+blank figure.
+
+## Add a gene that is not in the table
+
+Append a row and rebuild. Six columns are required; the rest are optional.
+
+```{r recipe-add-gene, eval=FALSE}
+extra_rows <- data.frame(
+  panel = "NK cell", subset = "Adaptive", subset_order = 13,
+  gene = "KLRC1", alias = "NKG2A", direction = "decreased")
+
+## Select markers' columns BY NAME, so the two frames line up whatever order
+## the CSV happens to be in.
+panels[["NK cell"]] <- build_panel(rbind(markers[, names(extra_rows)], extra_rows),
+                                   "NK cell", rownames(obj),
+                                   expand = EXPAND, extra_symbols = EXTRA_SYMBOLS)
+```
+
+If you want the gene to stick around, add the row to the CSV instead.
+
+## A panel of your own, with no curated table at all
+
+Any data frame with those six columns works, so this is also how you check a
+handful of genes you are just curious about.
+
+`direction` is **one value per row**, not one per panel. A bare
+`direction = "increased"` recycles to every row, which is fine only when every
+gene is expected to go the same way — and that is the uninteresting case. A cell
+type is usually defined as much by what it has switched off as by what it has
+switched on.
+
+Keeping a long `direction` vector aligned with a long `gene` vector by hand is
+the easy thing to get wrong, and a misaligned pair is invisible: the plot still
+renders, it just asserts the opposite of what you meant. So declare each facet's
+up- and down-genes separately and let a row-builder do the pairing.
+
+```{r recipe-custom, eval=FALSE}
+## One row per (gene, subset). `up` and `down` cannot drift out of alignment,
+## because the direction column is generated from their lengths rather than
+## typed out alongside the genes.
+scratch_rows <- function(subset, order, up = character(), down = character())
+  data.frame(panel        = "Scratch",
+             subset       = subset,
+             subset_order = order,
+             alias        = "",
+             gene         = c(up, down),
+             direction    = rep(c("increased", "decreased"),
+                                c(length(up), length(down))))
+
+my_panel <- rbind(
+  scratch_rows("Naive",    1, up   = c("CCR7", "SELL", "TCF7", "IL7R"),
+                              down = c("GZMB", "PRF1", "NKG7")),
+  scratch_rows("Effector", 2, up   = c("GZMB", "PRF1", "NKG7"),
+                              down = c("CCR7", "SELL", "TCF7", "IL7R"))
+)
+
+directional_dotplot(obj, build_panel(my_panel, "Scratch", rownames(obj)),
+                    GROUP_BY, title = "Scratch panel")
+```
+
+Note what that panel does with its seven genes: each one appears in **both**
+facets with the direction flipped. The dots are identical between the two —
+same genes, same cells — so the only thing that differs is the strip underneath.
+Whichever facet's strip the dots agree with is the call. That is the mechanism
+the curated panels use, in miniature.
+
+If a facet really is all one direction, the scalar still works and the helper is
+unnecessary:
+
+```{r recipe-custom-simple, eval=FALSE}
+cycling <- data.frame(panel = "Scratch", subset = "Cycling", subset_order = 1,
+                      gene = c("MKI67", "TOP2A", "PCNA"), alias = "",
+                      direction = "increased")
+```
+
+## Regroup the facets
+
+Panels are just a column in the table, so move cell types between them freely.
+
+```{r recipe-regroup, eval=FALSE}
+m2 <- markers
+m2$panel[m2$subset %in% c("CD4 TN", "CD4 TEM", "CD8 TN", "CD8 TEM")] <- "Naive vs EM"
+naive_em <- build_panel(m2, "Naive vs EM", rownames(obj), expand = EXPAND)
+```
+
+## Regenerate the marker table.csv from the Excel workbook
+
+The CSV is the long-form version of `michelle_gex_markers_CE.xlsx` (both
+sheets). Re-run this if the workbook changes, or edit the `map` table to rename
+a facet, reorder facets or move a cell type to a different panel. Note that
+you'll either need to maintain the Excel format or edit the code below to match
+whatever new formatting you have.
+
+Rows whose `Celltype` is blank are dropped — in the workbook those cells hold
+footnote prose parked in the gene column ("Expression of markers relative to all
+other immune cell types in the lymph node"), not markers.
+
+```{r regenerate, eval=FALSE}
+library(readxl); library(dplyr)
+
+## The workbook now sits next to the CSV, so this runs anywhere the share is
+## mounted -- no Dropbox needed. That copy is a SNAPSHOT, though: Michelle's
+## original lives at
+##
+##     Dropbox-Bosingerlab/chris edwards/
+##       Share_scRNA-Seq_Immune_Cell_GEX_markers/michelle_gex_markers_CE.xlsx
+##
+## so if she has revised it, refresh the snapshot from there first, then re-run.
+XLSX <- here("helper_scripts/michelle_gex_markers_CE.xlsx")
+OUT  <- MARKERS
+
+## Celltype (verbatim from the workbook) -> panel + short facet label.
+## Facet order within a panel is the order of the rows here.
+map <- tibble::tribble(
+  ~celltype,                                            ~panel,          ~subset,
+  ## ---- sheet 1: lymph node immune cell types ----
+  "T cell",                                             "T cell",        "T (pan)",
+  "CD4+ T cell",                                        "T cell",        "CD4 T",
+  "CD8+ T cell",                                        "T cell",        "CD8 T",
+  "CD4+ regulatory T cell",                             "T cell",        "CD4 Treg",
+  "CD4+ T follicular helper cell (TFH)",                "T cell",        "CD4 TFH",
+  "CD4+ NKT cell?",                                     "T cell",        "CD4 NKT",
+  "CD4- CD8- T cell (Double negative T cell)?",         "T cell",        "DN T",
+  "CD4+ ISG-rich T cell",                               "T cell",        "CD4 ISG-rich",
+  "CD8+ ISG-rich T cell",                               "T cell",        "CD8 ISG-rich",
+
+  "NK cell",                                            "NK cell",       "NK (pan)",
+  "NK cell CD56dim",                                    "NK cell",       "CD56dim",
+  "NK cell CD56bright",                                 "NK cell",       "CD56bright",
+  "NK cell adaptive",                                   "NK cell",       "Adaptive",
+
+  "B cell",                                             "B cell",        "B (pan)",
+  "B cell (naive)",                                     "B cell",        "Naive",
+  "B cell (transitional)",                              "B cell",        "Transitional",
+  "B cell (mature)",                                    "B cell",        "Mature",
+  "B cell (non-switched memory)",                       "B cell",        "Non-switched mem",
+  "B cell (switched memory)",                           "B cell",        "Switched mem",
+  "B cell (germinal center)",                           "B cell",        "Germinal center",
+  "B cell (T-bet+ memory)",                             "B cell",        "T-bet+ mem",
+  "B cell (ISG-rich)",                                  "B cell",        "ISG-rich",
+
+  "Monocytes",                                          "Myeloid / DC",  "Monocyte",
+  "pDC",                                                "Myeloid / DC",  "pDC",
+
+  "Proliferating cell",                                 "Proliferating", "Proliferating",
+
+  ## ---- sheet 2: T cell memory subsets ----
+  "CD4+ Naive T cell",                                  "CD4 T subsets", "CD4 TN",
+  "CD4+ Central Memory T cell",                         "CD4 T subsets", "CD4 TCM",
+  "CD4+ Transitional Memory T cell*",                   "CD4 T subsets", "CD4 TTM",
+  "CD4+ Effector Memory T cell",                        "CD4 T subsets", "CD4 TEM",
+
+  "CD8+ Naive T cell",                                  "CD8 T subsets", "CD8 TN",
+  "CD8+ Central Memory T cell",                         "CD8 T subsets", "CD8 TCM",
+  "CD8+ Transitional Memory T cell*",                   "CD8 T subsets", "CD8 TTM",
+  "CD8+ Effector Memory T cell",                        "CD8 T subsets", "CD8 TEM",
+  "CD8+ Effector Memory re-expressing CD45RA T cell",   "CD8 T subsets", "CD8 TEMRA"
+) %>%
+  ## The workbook spells these with a diaeresis; match on the plain form so the
+  ## mapping does not depend on how the file was encoded on the way in.
+  mutate(celltype = gsub("ï", "i", celltype),
+         subset_order = row_number())
+
+read_sheet <- function(sheet) {
+  read_excel(XLSX, sheet = sheet, col_types = "text") %>%
+    ## sheet 2 drops the plural
+    rename_with(~ sub("^Literature Reference$", "Literature References", .x)) %>%
+    transmute(
+      celltype      = gsub("ï", "i", Celltype),
+      gene          = trimws(`Mmul10 gene symbol`),
+      alias         = trimws(coalesce(Alias, "")),
+      direction     = tolower(trimws(coalesce(Presence, ""))),
+      molecule_type = trimws(coalesce(Type, "")),
+      assay         = trimws(coalesce(Assay, "")),
+      confidence    = trimws(coalesce(Confidence, "")),
+      references    = trimws(coalesce(`Literature References`, "")),
+      notes         = if ("Notes" %in% names(.)) trimws(coalesce(Notes, "")) else "",
+      source_sheet  = sheet) %>%
+    filter(!is.na(celltype), !is.na(gene), nzchar(gene))
+}
+
+raw <- bind_rows(lapply(excel_sheets(XLSX), read_sheet))
+
+## Fail loudly rather than silently dropping a cell type added to the workbook.
+unmapped <- setdiff(unique(raw$celltype), map$celltype)
+if (length(unmapped)) stop("celltype not in map: ", paste(unmapped, collapse = " | "))
+
+tidy <- raw %>%
+  inner_join(map, by = "celltype") %>%
+  arrange(subset_order, direction, gene) %>%
+  select(panel, subset, subset_order, celltype, gene, alias, direction,
+         molecule_type, assay, confidence, references, notes, source_sheet)
+
+stopifnot(!anyDuplicated(tidy[c("subset", "gene")]))
+write.csv(tidy, OUT, row.names = FALSE, na = "")
+cat(nrow(tidy), "rows written to", OUT, "\n")
+```
+
+# Save
+
+```{r}
+dir.create(RDS_DIR, recursive = TRUE, showWarnings = FALSE)
+saveRDS(panels,            file.path(RDS_DIR, "curated_panels.Rds"))
+saveRDS(panel_overview,    file.path(RDS_DIR, "panel_overview.Rds"))
+saveRDS(curated_reference, file.path(RDS_DIR, "curated_reference.Rds"))
+```
+
+# Render report
+
+```{r}
+dir.create(REPORT_DIR, recursive = TRUE, showWarnings = FALSE)
+rmarkdown::render(here("analysis_scripts/03.1_michelle_marker_dotplots.format.Rmd"),
+                  output_file = "03.1_michelle_marker_dotplots.html",
+                  output_dir  = REPORT_DIR)
+```
+
+# Session info
+
+```{r}
+sessionInfo()
+```

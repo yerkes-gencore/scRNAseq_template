@@ -1,0 +1,277 @@
+---
+title: "`r paste0(PROJECT_NAME, ' — ', REPORT_TITLE)`"
+author: "ENPRC Genomics Core"
+date: "`r Sys.Date()`"
+output:
+  rmdformats::robobook:
+    fig_width: 9
+    toc_depth: 3
+    # analysis_scripts/stylesheets/robobook.css, which this template ships.
+    # The path is relative to THIS file.
+    css: "stylesheets/robobook.css"
+---
+
+<!--
+  FORMAT FILE. Prose and display only -- nothing is computed here.
+
+  It runs in the runfile's environment (rmarkdown::render defaults to
+  envir = parent.frame()), so every object below is one the runfile built.
+  Each section is guarded with exists(), so a section whose objects are absent
+  disappears instead of erroring: that is what lets this be folded into a
+  bigger report where only some of it applies.
+
+  Objects expected from the runfile:
+    PANELS GROUP_BY obj markers marker_direction_tbl
+    panels dotplots dotplot_w() dotplot_h()
+    panel_overview panel_subs panel_gaps curated_reference
+-->
+
+```{r format-setup, include=FALSE}
+## Label is `format-setup`, not `setup`: knitr keeps one chunk-label registry
+## per knit, and the runfile already has a chunk called `setup`. The clash only
+## bites if the runfile is knit rather than run interactively -- but it is a
+## hard error when it does, so the labels here are kept distinct.
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width = 8, fig.height = 6, fig.align = "center")
+library(kableExtra)
+```
+
+<!-- ===================== BEGIN: curated marker dot plots ==================== -->
+
+# Curated marker dot plots
+
+Hand-curated markers plotted against **`r GROUP_BY`**, before any signature
+scoring or automatic labelling. They sit upstream of any proposal deliberately:
+this is the chance to read canonical markers directly, rather than reading a
+conclusion back out of an argmax.
+
+Each plot shows two things at once:
+
+- **the dots** — what the data says. Colour is mean expression z-scored across
+  the groups on the y axis; size is the percentage of cells with any count.
+- **the strip at the foot of the plot** — what the curation *expects*. Red =
+  expected up in that cell type, blue = expected down. The same expectation is
+  repeated as an `↑`/`↓` arrow in every gene label, so it survives printing,
+  cropping and colourblind vision.
+
+Lining those two up is the point. A facet whose dots track its strip is a cell
+type these groups contain; one that runs against it is not.
+
+**Repeats are deliberately not collapsed.** A gene listed under several cell
+types gets a column under each of them. It has to: the curation records a
+*direction per cell type*, and one column per gene cannot carry that. `FCER1G`
+is expected up in CD56bright NK and down in adaptive NK; `CD3E` down in bulk NK
+and up in adaptive; `IL7R` up in naive CD4 and down in Treg. Those columns carry
+identical measured values against opposite expectations, which is exactly the
+comparison worth seeing.
+
+```{r, results="asis"}
+if (exists("markers") && exists("panel_overview")) cat(sprintf(
+  "The source table holds **%d curated rows** over **%d unique symbols** and
+**%d cell types**, grouped into **%d panels**. It is a long-form version of
+`michelle_gex_markers_CE.xlsx`, which sits beside it (both sheets are read);
+edit the CSV, not this report, to
+change what is plotted.\n\n",
+  nrow(markers), length(unique(markers$gene)),
+  length(unique(markers$subset)), nrow(panel_overview)))
+```
+
+```{r}
+if (exists("panel_overview")) {
+  panel_overview %>%
+    kbl(caption = "Panels, and how wide each one is",
+        col.names = c("panel", "facets", "curated rows", "plottable",
+                      "missing", "figure (in)")) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                  full_width = FALSE)
+}
+```
+
+```{r}
+if (exists("marker_direction_tbl")) {
+  marker_direction_tbl %>%
+    kbl(caption = "Curated expectations per panel") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                  full_width = FALSE)
+}
+```
+
+***
+
+## Matching curated symbols to this annotation
+
+Curated marker tables and annotated genomes disagree constantly, so nothing is
+matched silently. For each row: the symbol as curated, then each alias in turn,
+then the project's own overrides — and whichever worked is recorded.
+
+The alias step does most of the work, because the source table is keyed to
+**Mmul10 / Ensembl** and carries two kinds of entry that no other annotation
+will match: bare Ensembl IDs (`ENSMMUG00000003532`, whose alias says `CD8B`),
+and protein names parked in the gene column (`NKG2D`, whose alias says `KLRK1`).
+
+`STAMBPL1?` is a different case, and worth understanding before trusting that
+row. The `?` is the curator's, not a typo. `STAMBPL1` sits immediately adjacent
+to `FAS` on the genome, and the question being flagged is whether a 3'-biased
+assay can separate the two at all. The marker intended is CD95/FAS — the
+classic naive-versus-memory split — so this report resolves the row to `FAS`.
+That is a **choice, not a correction**: it is listed in the substitution table
+below like any other. To read the locus as the annotation labels it instead,
+point the override at STAMBPL1 in the runfile's `EXTRA_SYMBOLS` (the name needs
+backticks because of the `?`), or edit the CSV.
+
+One warning about the alias column: it is curator shorthand and sometimes names
+the protein the gene *participates in* rather than the gene itself — `IL2RB` and
+`IL2RG` are both annotated `CD25`, which is really `IL2RA`. It is only ever
+consulted as a fallback, so a loose alias on a gene that already matched is
+harmless; it does appear in the axis label.
+
+```{r, results="asis"}
+if (exists("panel_subs")) {
+  if (is.null(panel_subs) || nrow(panel_subs) == 0) {
+    cat("Every curated symbol matched this annotation as written.\n\n")
+  } else {
+    cat(sprintf("**%d symbols did not match as curated.** `symbol (case)` means
+the table and the annotation differ only in capitalisation.\n\n",
+                nrow(panel_subs)))
+  }
+}
+```
+
+```{r}
+if (exists("panel_subs") && !is.null(panel_subs) && nrow(panel_subs) > 0) {
+  panel_subs %>%
+    kbl(caption = "Curated symbol -> the symbol actually plotted") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                  full_width = FALSE)
+}
+```
+
+```{r, results="asis"}
+if (exists("panel_gaps") && nrow(panel_gaps) > 0) cat(
+"**Unmatched genes are not plotted.** Absence here means absent from *this
+object's feature space*, which is the annotation minus whatever gene filtering
+the processing report applied — not necessarily a gap in the reference. Check
+the project's gene-exclusion lists before concluding a marker is unavailable.\n\n")
+```
+
+```{r}
+if (exists("panel_gaps") && nrow(panel_gaps) > 0) {
+  panel_gaps %>%
+    kbl(caption = "Cell types with at least one unmatched gene") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                  full_width = FALSE)
+}
+```
+
+***
+
+## Dot plots
+
+```{r, results="asis"}
+if (exists("panel_overview")) {
+  w <- max(panel_overview$fig_in)
+  if (w > 25) cat(sprintf(
+"Some of these are genuinely wide — the widest is **%.0f inches**. That is a
+property of the curation, not a rendering fault: the panel has one column per
+curated (gene, cell type) pair. Each plot scrolls sideways in its own box. To
+narrow one, filter
+it in the runfile with `build_panel(keep = ~ molecule_type == \"surface marker\")`
+or split it into separate panels.\n\n", w))
+}
+```
+
+```{css, echo=FALSE}
+/* rmdformats::robobook is a gitbook layout: the content sits in a fixed-width
+   .page-inner and each figure is a bare <p><img>. Nothing in that chain scrolls
+   horizontally, so a 40-inch dot plot was simply clipped -- setting
+   `body { overflow-x: auto }` does nothing here, because body is not the
+   scrolling element.
+   Each figure therefore gets its own horizontal scroller, which works whatever
+   the surrounding theme does. The max-width override is scoped to those
+   figures so ordinary images still behave. */
+.dotplot-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+  padding-bottom: 0.5em;   /* room for the scrollbar under the gene labels */
+}
+.dotplot-scroll img { max-width: none !important; }
+
+/* Give the text column more room as well, matching stylesheets/robobook.css. */
+.book .book-body .page-inner { max-width: 1600px; }
+```
+
+```{r panel-sections, results="asis"}
+## One section per panel, generated rather than hard-coded. The runfile decides
+## what is in `dotplots` -- and the recipes there actively encourage regrouping
+## panels -- so a fixed list of headings here would either print empty sections
+## for panels that were dropped or silently omit ones that were added.
+##
+## Each child chunk gets its own label and its own figure size. If you want
+## per-panel commentary, replace this with explicit `### Panel name` headings
+## followed by a chunk containing `dotplots[["Panel name"]]`.
+if (exists("dotplots")) {
+  sections <- lapply(names(dotplots), function(p) {
+    if (is.null(dotplots[[p]])) return(NULL)
+    knitr::knit_child(text = c(
+      sprintf("### %s", p),
+      "",
+      ## Wrap the figure in its own scroll box -- see the CSS above.
+      '<div class="dotplot-scroll">',
+      "",
+      sprintf("```{r dotplot-%s, echo=FALSE, fig.width=%.2f, fig.height=%.2f}",
+              gsub("[^A-Za-z0-9]+", "-", p), dotplot_w(p), dotplot_h(p)),
+      sprintf("dotplots[[%s]]", deparse(p)),
+      "```",
+      "",
+      "</div>",
+      ""),
+      envir = knitr::knit_global(), quiet = TRUE)
+  })
+  cat(unlist(sections), sep = "\n")
+}
+```
+
+***
+
+## Direction reference
+
+What the curation expects, per gene per cell type. Compare against the plots
+above: a gene curated as increased in a cell type whose group shows it down is
+either a mis-assigned group or a marker that does not transfer to macaque.
+
+```{r}
+if (exists("curated_reference")) {
+  DT::datatable(curated_reference, rownames = FALSE,
+                extensions = "Buttons",
+                options = list(dom = "Bfrtip", buttons = c("copy", "csv"),
+                               pageLength = 15, scrollX = TRUE))
+}
+```
+
+***
+
+## Caveats
+
+```{r, results="asis"}
+cat(
+"- **The expectation strip is a hypothesis, not a result.** It is what a curator
+  wrote down from the literature, mostly human and mostly bulk. Disagreement
+  between strip and dots is information, not an error to be corrected away.
+- **z-scores are computed across the groups on the y axis**, so the colour scale
+  is relative to whatever is being compared. The same gene in the same cells
+  will look different against 4 lineages than against 20 subclusters — with few
+  groups the scale compresses and everything looks washed out.
+- **`% expressing` is dropout-sensitive.** A low percentage in 10x data is weak
+  evidence of absence, especially for transcription factors.
+- **Repeated columns are not independent.** A gene in five facets is five
+  columns of the same measurement; it is the expectations that differ.\n\n")
+```
+
+```{r, results="asis"}
+if (exists("obj") && exists("GROUP_BY")) cat(sprintf(
+"Run against %s cells in %d groups of `%s`.\n\n",
+  format(ncol(obj), big.mark = ","),
+  nlevels(factor(obj@meta.data[[GROUP_BY]])), GROUP_BY))
+```
+
+<!-- ====================== END: curated marker dot plots ===================== -->
