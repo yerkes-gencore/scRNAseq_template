@@ -1,40 +1,24 @@
-Store accessory functions and script here
 
 ----------------------------
-compositional_analysis.ipynb
+curated_marker_dotplot_helpers.R
 ----------------------------
-Composition analysis performed with scCODA.
-Used their docker image per their instructions
-https://hub.docker.com/r/wollmilchsau/scanpy_sccoda
+Eight functions behind analysis_scripts/03.1_michelle_marker_dotplots.*.Rmd.
+They turn a curated marker table into a faceted dot plot that shows, for every
+(gene, cell type) pair, both the measured expression and the curated
+expectation (up or down) side by side.
 
-Open the port
-sudo firewall-cmd --add-port=8888/tcp
+  read_marker_table()   read + validate the long marker CSV
+  resolve_features()    map curated symbols onto the symbols in YOUR object
+  build_panel()         assemble one panel, ready to draw
+  directional_dotplot() draw it
+  panel_width() / panel_height()      figure size, for chunk options
+  panel_coverage() / panel_substitutions()   what matched and what did not
 
-docker run --interactive --tty --rm --name scanpy_sccoda --publish 8888-8892:8888-8892 --volume /yerkes-cifs:/root/host_home --workdir /root wollmilchsau/scanpy_sccoda:latest /bin/bash
+michelle_gex_markers_CE_tidy.csv is the marker table they read: 861 rows, one
+per (gene, cell type), covering 34 immune cell types in 7 panels. It is the
+long-form version of michelle_gex_markers_CE.xlsx, which sits beside it; the
+runfile's last chunk regenerates the CSV from the workbook.
 
-then run `jl` in the image to open jupyter lab
-
-edit the address to have the server address as the domain
-e.g.: sblab-wks05.enprc.emory.edu:8888/lab?token=48aba848d724fadc14367d61456fc16da2c36458c6a19fd5
-
-follow the vignette here
-https://sccoda.readthedocs.io/en/latest/getting_started.html
-
-----------------------------
-alternative_workflows.R
-----------------------------
-Keeps a record of code for alternative methods that we may want to use.
-
-----------------------------
-install_packages.R
-----------------------------
-A script that checks all the packages
-needed for the 'default' analysis, and installs them if needed. This could
-facilitate automation later on.
-
-----------------------------
-dynamic-chunk-rendering.Rmd
-----------------------------
-Example script that can be paired with a `knitr::knit_expand` or `knitr::knit_child`
-call to dynamically render RMD code. Useful for format files where you will have
-lots of similar chunks with slight tweaks for different contrasts/celltypes.
+Nothing is matched silently: a curated symbol is looked up as written, then by
+each alias, then against project-specific overrides, and every substitution is
+reported in the rendered report.
